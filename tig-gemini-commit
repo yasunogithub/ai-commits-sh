@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Tig + Gemini: Generate commit message with AI
+
+set -euo pipefail
+
+# Check if gemini command is available
+if ! command -v gemini &>/dev/null; then
+  echo "Error: 'gemini' command not found." >&2
+  echo "Please install Gemini CLI tool first." >&2
+  sleep 2
+  exit 1
+fi
+
+# Check if there are staged changes
+if ! git diff --cached --quiet 2>/dev/null; then
+  : # There are staged changes
+else
+  echo "No staged changes to commit." >&2
+  sleep 2
+  exit 1
+fi
+
+# Create temp files
+TEMPLATE=$(mktemp /tmp/git-commit-template.XXXXXX)
+PROMPT_FILE=$(mktemp /tmp/gemini-prompt.XXXXXX)
+trap "rm -f $TEMPLATE $PROMPT_FILE" EXIT
+
+# Get git context
+DIFF_STAT=$(git diff --cached --stat)
+DIFF_DETAIL=$(git diff --cached)
+RECENT_COMMITS=$(git log --oneline -5 --format="%s" 2>/dev/null || echo "")
+
+# Create prompt for Gemini
+cat >"$PROMPT_FILE" <<'EOF'
+以下のgit diffに基づいて、コミットメッセージを生成してください。
+また authorの署名は不要です
+remove this
+---
+🤖 Generated with Gemini
+
+Co-Authored-By: Gemini <noreply@google.com>
+---
+
+
+フォーマット:
+- 1行目: type: 簡潔な説明（50文字以内）
+- 空行
+- 3行目以降: 変更の詳細説明（必要に応じて箇条書き）
+
+type は以下から選択:
+- feat: 新機能
+- fix: バグ修正
+- refactor: リファクタリング
+- docs: ドキュメント
+- style: コードスタイル
+- test: テスト
+- chore: その他
+
+最近のコミット（参考）:
+EOF
+cat >>"$PROMPT_FILE" <<EOF
+$RECENT_COMMITS
+
+ステージされた変更:
+$DIFF_STAT
+
+詳細なdiff:
+$DIFF_DETAIL
+EOF
+cat >>"$PROMPT_FILE" <<'EOF'
+
+コミットメッセージのみを出力してください（説明文は不要、メッセージだけ）。
+マークダウン記法（```など）は使わず、プレーンテキストで出力してください。
+EOF
+
+# Generate commit message with Gemini
+echo "Generating commit message with Gemini..." >&2
+gemini "$(cat "$PROMPT_FILE")" >"$TEMPLATE" 2>/dev/null || {
+  echo "# Failed to generate message with Gemini" >"$TEMPLATE"
+  echo "# Please write commit message manually" >>"$TEMPLATE"
+  echo "" >>"$TEMPLATE"
+}
+
+# Append git's default comments
+echo "" >>"$TEMPLATE"
+echo "# Please enter the commit message for your changes. Lines starting" >>"$TEMPLATE"
+echo "# with '#' will be ignored, and an empty message aborts the commit." >>"$TEMPLATE"
+echo "#" >>"$TEMPLATE"
+echo "# Changes to be committed:" >>"$TEMPLATE"
+echo "$DIFF_STAT" | sed 's/^/# /' >>"$TEMPLATE"
+
+# Open editor with the generated message
+git commit -e -F "$TEMPLATE"
